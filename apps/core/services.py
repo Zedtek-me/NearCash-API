@@ -334,6 +334,10 @@ class ClientService:
                 "client_current_location": {
                     "longitude": data.get("client_current_coordinates").x,
                     "latitude": data.get("client_current_coordinates").y
+                },
+                "currency_pair": {
+                    "source_currency_code": asset.currency_code,
+                    "destination_currency_code": asset.currency_code
                 }
             }
         }

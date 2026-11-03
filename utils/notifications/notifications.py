@@ -12,8 +12,11 @@ from django.contrib.contenttypes.models import ContentType
 
 from typing import Union, Any, Optional
 
-from apps.notification.models import Notification, FirebaseDevice
+from apps.notification.models import Notification, FirebaseDevice, OutGoingEvent
 from apps.notification.schema.types.enums import NotificationEnum
+from apps.notification.constants import (
+    TRANSACTION_STATUSES_EVENT_MAP, OUTGOING_EVENT_ENUMS
+)
 from apps.auths.models import User
 from apps.core.models import Business
 from apps.wallet.models import Transaction
@@ -193,7 +196,6 @@ class NotificationUtil:
     ) -> bool:
         from background_tasks.core.tasks import BusinessAsyncOperations
 
-        channel_layer = get_channel_layer()
         try:
             # capture notification in db
             if for_vendor_notif and txn.status not in [
@@ -227,13 +229,14 @@ class NotificationUtil:
                     cls._populate_trxn_info_with_default_account_details(txn_info)
 
             msg_type = custom_msg_type or (
-                        "New Transaction Interest" if txn_status == "Initiated"
+                        "nearcash.txn.new" if txn_status == "Initiated"
                         and for_vendor_notif
-                        else f"Transaction {txn_status}!"
+                        else TRANSACTION_STATUSES_EVENT_MAP.get(txn_status.upper())
                     )
             if is_v2v:
                 txn_info.update({
                     "proposed_amounts": txn.meta.get("proposed_amounts", []),
+                    "is_v2v": True
                 })
             if is_fx:
                 txn_info.update({
@@ -248,21 +251,26 @@ class NotificationUtil:
                     business_id=business_id,
                     txn_info=txn_info
                 )
-            socket_notification_data = {
-                "type": "send.notification",
-                "message": {
-                    "message_type": msg_type,
-                    "txn_info": txn_info
-                }
-            }
-            # publish push notification
             channel = (
                 vendor.user_queue if for_vendor_notif
                 else client.user_queue
             ) or ""
-            async_to_sync(
-                channel_layer.group_send
-            )(channel, socket_notification_data)
+            cls.publish_transaction_event(
+                txn, event_name=msg_type,
+                event_body=txn_info, for_vendor=for_vendor_notif,
+                user_queue=channel
+            )
+            # publish push notification
+            msg_type = dict(OUTGOING_EVENT_ENUMS).get(msg_type)
+            user_fids = (
+                FirebaseDevice.fetch_user_fids(client) if not for_vendor_notif
+                else FirebaseDevice.fetch_user_fids(vendor)
+            )
+            cls.send_push_notification(
+                txn, notification_title=msg_type,
+                is_notification=True,
+                user_fids=user_fids
+            )
             cls._optionally_tell_vendor_to_wait_on_client(vendor, txn, txn_info)
         except Exception as e:
             logger.exception(f"exception when publishing socket notification>>>> {e}")
@@ -343,6 +351,74 @@ class NotificationUtil:
 
 
     @classmethod
+    def send_push_notification(
+        cls, trxn: Transaction, notification_data: dict | None = None,
+        notification_title: str | None = None, is_notification: bool = False,
+        user_fids: list[str] = list()
+    ) -> bool:
+        """
+        sends push notification to business
+        """
+        from apps.notification.services import FirebaseService
+        from background_tasks.core.tasks import BusinessAsyncOperations
+
+        logger.debug("about to send push notifications!!!!!!!!!!!!!")
+
+        trxn_status = trxn.status
+        notification_title = notification_title or dict(OUTGOING_EVENT_ENUMS).get(trxn_status)
+        trxn_info = BusinessAsyncOperations.get_txn_info_for_async_ops(
+            trxn, skip_error=True, for_vendor=(
+                trxn_status.lower() in ["initiated", "cancelled"]
+            )
+        )
+        trxn_amount = trxn_info.get("amount")
+        trxn_currency = trxn.currency
+        if trxn.txn_type.lower() != "local":
+            trxn_currency = trxn_info.get("destination_curr")
+        # TODO: in case I later need to determine the notification title or message
+        # I could use the trxn status to know the current state; then broadcast accordingly.
+        if not notification_title:
+            notification_title = "New Transaction Interest!"
+        if is_notification and not notification_data:
+            notification_data = {
+                "title": notification_title,
+                "body": f"{trxn_currency}{trxn_amount}"
+            }
+        fcm_service = FirebaseService()
+        msg_sent = fcm_service.send_push_msg(
+            data=(notification_data or {}),
+            recipient_fids=user_fids,
+            is_notification=is_notification
+        )
+        if not msg_sent:
+            # TODO: implement a retry
+            logger.error("push notification failed when sent!!!")
+            return False
+        return True
+
+
+    @classmethod
+    def _get_vendor_ids_by_trxn_type_for_broadcast(
+        cls, trxn: Transaction, for_local_trxn: bool = True
+    ) -> list:
+        """
+        broadcasts push notifications to vendors
+        based on the transaction type.
+        P.S: a form of multicast broadcasting -- useful during V2V
+        and FX request broadcast
+        """
+        from utils.core_utils.business_utils import BusinessUtil
+
+        vendor_fids = []
+        if not for_local_trxn:
+            # get all fx vendors
+            BusinessUtil.get_businesses(
+                user=None, {"business_type": "FX"}, user_agnostic=True
+            )
+        return vendor_fids
+
+
+    @classmethod
     def _optionally_tell_vendor_to_wait_on_client(
         cls, vendor: User, trxn: Transaction, trxn_info: dict
     ):
@@ -356,20 +432,11 @@ class NotificationUtil:
         trxn_status = trxn.status.title()
         trxn_status = "Approved" if trxn.status == "In_Progress" else trxn_status
         if trxn_status == "Approved" and trxn.transfer_mode == BANK_TRANSFER:
-            channel_layer = get_channel_layer()
             group = vendor.user_queue or ""
-            msg_format = {
-                "message_type": "Pending Client Transfer",
-                "txn_info": trxn_info
-            }
-            async_to_sync(
-                channel_layer.group_send
-            )(
-                group,
-                {
-                    "type": "send.notification",
-                    "message": msg_format
-                }
+            cls.publish_transaction_event(
+                trxn, event_name="nearcash.txn.pending.transfer.client",
+                event_body=trxn_info, for_vendor=True,
+                user_queue=group
             )
 
 
@@ -433,15 +500,20 @@ class NotificationUtil:
             trxn_info.update({
                 "message": "No nearby FX vendors found to process your transaction request."
             })
-            cls.send_msg(
-                user_queue, {
-                    "message_type": "No Nearby FX Vendors",
-                    "txn_info": trxn_info
-                }
+            cls.publish_transaction_event(
+                trxn, "nearcash.txn.fx.vendor.nil",
+                trxn_info,
+                for_vendor=False
+            )
+            user_fids = FirebaseDevice.fetch_user_fids(client)
+            cls.send_push_notification(
+                trxn, notification_title="No FX Vendors Available",
+                is_notification=True,
+                user_fids=user_fids
             )
             return False
         fx_trxn_msg_fmt = {
-            "message_type": "New FX Transaction Interest",
+            "message_type": "nearcash.txn.new.fx",
             "txn_info": trxn_info
         }
         currency_pair = trxn.meta.get("currency_pair", {})
@@ -453,9 +525,18 @@ class NotificationUtil:
             fx_trxn_msg_fmt = BusinessAsyncOperations.update_trxn_opportunity_msg(
                 vendor, fx_trxn_msg_fmt, businesses
             )
-            user_queue = vendor.user_queue or ""
-            socket_msg = fx_trxn_msg_fmt
-            cls.send_msg(user_queue, socket_msg)
+            cls.publish_transaction_event(
+                trxn, "nearcash.txn.new.fx",
+                fx_trxn_msg_fmt["txn_info"], user_queue=vendor.user_queue
+            )
+            notification_data = {
+                "title": "New FX Transaction",
+                "body": "A New FX transaction is pending for you"
+            }
+            cls.send_push_notification(
+                trxn, notification_data, notification_title="New FX Transaction",
+                is_notification=True, user_fids=FirebaseDevice.fetch_user_fids(vendor)
+            )
             # register FX notification for FX vendor
             # NOTE: This can be pushed to a separate worker for speed.
             for business in businesses:
@@ -519,3 +600,70 @@ class NotificationUtil:
             defaults={"user": user, "platform": platform},
         )
         return device.installation_id or ""
+
+
+    @classmethod
+    def publish_transaction_event(
+        cls, trxn: Transaction, event_name: str, event_body: dict,
+        for_vendor: bool = True, user_queue: str = ""
+    ) -> OutGoingEvent:
+        """
+        Records an outgoing event (websocket or webhook);
+        Then publishes the websocket (or webhook) notification
+        alongside the db event id
+        """
+
+        message = {
+            "message_type": event_name,
+            "txn_info": event_body
+        }
+        event = cls._get_or_create_outgoing_event(
+            event_name, trxn,
+            event_data= message
+            .get("txn_info", {})
+        )
+        message["event_id"] = event.id
+        if not user_queue and not for_vendor:
+            user_queue = trxn.client.user_queue
+        elif not user_queue:
+            if not trxn.vendor:
+                #for some trxns like v2v and fx,
+                #there might not be a vendor attached to them immediately
+                return event
+            user_queue = trxn.vendor.user_queue
+
+        cls.send_msg(
+            user_queue,
+            message=message
+        )
+        return event
+
+
+    @classmethod
+    def _get_or_create_outgoing_event(
+        cls, event_name: str, trxn: Transaction,
+        event_data: dict
+    ) -> OutGoingEvent:
+        """
+        fetches or creates a new outgoing event
+        """
+        if (
+            event := OutGoingEvent.objects.filter(
+                event_name__iexact=event_name,
+                trxn=trxn
+            ).first()
+        ):
+            event.event_data = event_data
+            event.client = trxn.client
+            event.business = trxn.business
+            event.save(update_fields=["event_data"])
+            return event
+
+        event = OutGoingEvent(
+            event_name=event_name,
+            trxn=trxn, event_data=event_data,
+            client=trxn.client,
+            business=trxn.business
+        )
+        event.save()
+        return event

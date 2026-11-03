@@ -259,7 +259,8 @@ class BusinessUtil:
 
     @classmethod
     def get_businesses(
-        cls, user: Type["User"], data: dict, search: Q = Q()
+        cls, user: Type["User"], data: dict, search: Q = Q(),
+        user_agnostic: bool = False
     ) -> QuerySet:
         """returns all the businesses for a user"""
         filter_params = {"owner": user}
@@ -272,6 +273,11 @@ class BusinessUtil:
             filter_params["name__icontains"] = data["name"]
         if data.get("address"):
             filter_params["address__icontains"] = data["address"]
+        if user_agnostic and "owner" in filter_params:
+            del filter_params["owner"]
+            return Business.objects.filter(
+                search, **data
+            )
 
         businesses = Business.objects.filter(
             search,
@@ -812,7 +818,7 @@ class BusinessUtil:
                 BusinessAsyncOperations.notify_vendor_about_transaction.delay(txn_id=trxn.id)
                 BusinessAsyncOperations.check_vendor_transaction_responsiveness.apply_async(
                     eta=(timezone.now() + timezone.timedelta(seconds=30)),
-                    kwargs={"trxn_id": trxn_id, "custom_message_type": "Vendor Response Delayed"}
+                    kwargs={"trxn_id": trxn_id, "custom_message_type": "nearcash.txn.vendor.delay"}
                 )
 
             case "cancel":

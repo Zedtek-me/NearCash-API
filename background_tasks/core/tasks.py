@@ -18,6 +18,7 @@ from dtos.generics import EmailArgsDto
 from apps.wallet.models import Transaction
 from apps.core.models import Business
 from apps.auths.models import User
+from apps.notification.models import FirebaseDevice
 
 class BusinessAsyncOperations:
 
@@ -47,7 +48,7 @@ class BusinessAsyncOperations:
         # send websocket notification to vendor before other async operations
 
         if txn.txn_type == "FX":
-            if txn.status == CANCELLED and not txn.vendor:
+            if txn.status == CANCELLED:
                 return True #we don't need to broadcast a canceled FX trxn status to vendors,
                 #since the client didn't/hasn't accepted a rate from any of them yet.
             trxn_meta = txn.meta or {}
@@ -236,7 +237,7 @@ class BusinessAsyncOperations:
         bind=True, name="expire-trxn-after-delay"
     )
     def check_vendor_transaction_responsiveness(
-        self, trxn_id: str | int, custom_message_type: str = "Vendor Response Delayed"
+        self, trxn_id: str | int, custom_message_type: str = "nearcash.txn.vendor.delay"
     ):
         """
         notifies the client that the vendor is not available
@@ -270,21 +271,13 @@ class BusinessAsyncOperations:
         if (is_v2v or trxn_type != "Local") and vendors_have_proposed:
             return
 
-        channel_layer = get_channel_layer()
         trxn_info = BusinessAsyncOperations.get_txn_info_for_async_ops(
             trxn, for_vendor=False, skip_error=(
                 is_v2v or trxn_type != "Local"
             )
         )
-        client_message = {
-            "type": "send.notification",
-            "message": {
-                "message_type": custom_message_type,
-                "txn_info": trxn_info
-            }
-        }
 
-        if custom_message_type == "No Available Vendors":
+        if custom_message_type == "nearcash.txn.vendor.nil":
             with transaction.atomic():
                 locked_trxn = Transaction.objects.select_for_update().filter(
                     id=trxn_id, status=INITIATED
@@ -294,13 +287,25 @@ class BusinessAsyncOperations:
                     return
                 locked_trxn.status = CANCELLED
                 locked_trxn.save()
-            async_to_sync(channel_layer.group_send)(client.user_queue, message=client_message)
+            NotificationUtil.publish_transaction_event(
+                trxn, event_name=custom_message_type,
+                event_body=trxn_info, for_vendor=False,
+                user_queue=client.user_queue
+            )
+            # send push to notify client of status
+            # NotificationUtil.send_push_notification()
             return
 
-        if custom_message_type == "Vendor Response Delayed":
+        if custom_message_type == "nearcash.txn.vendor.delay":
             trxn.refresh_from_db()
             if trxn.status == INITIATED:
-                async_to_sync(channel_layer.group_send)(client.user_queue, message=client_message)
+                NotificationUtil.publish_transaction_event(
+                    trxn, event_name=custom_message_type,
+                    event_body=trxn_info, for_vendor=False,
+                    user_queue=client.user_queue
+                )
+                # send push to notify client of status
+                # NotificationUtil.send_push_notification()
 
 
     @shared_task(
@@ -350,7 +355,7 @@ class BusinessAsyncOperations:
             eta=(
                 trxn.last_updated + timezone.timedelta(seconds=30)
             ),
-            kwargs={"trxn_id": trxn_id, "custom_message_type": "No Available Vendors"}
+            kwargs={"trxn_id": trxn_id, "custom_message_type": "nearcash.txn.vendor.nil"}
         )
 
 
@@ -378,7 +383,7 @@ class BusinessAsyncOperations:
         if is_v2v:
             trxn_meta = trxn.meta or {}
             vendors_who_proposed = trxn_meta.get("proposed_amounts", [])
-            custom_msg_type = custom_title = "Proposed Amount"
+            custom_msg_type = custom_title = "nearcash.txn.vendor.amount.proposed"
             custom_body = (
                 f"{'Some' if len(vendors_who_proposed) > 1 else 'A'} vendor{'s' if len(vendors_who_proposed) > 1 else ''} "
                 f"proposed {'their' if len(vendors_who_proposed) > 1 else 'an'} amount{'s' if len(vendors_who_proposed) > 1 else ''} for this request.\n"
@@ -387,7 +392,7 @@ class BusinessAsyncOperations:
             trxn_meta = trxn.meta or {}
             proposed_rates = trxn_meta.get("proposed_rates", [])
             more_than_one = len(proposed_rates) > 1
-            custom_msg_type = custom_title = "Proposed Rate"
+            custom_msg_type = custom_title = "nearcash.txn.vendor.rate.proposed"
             custom_body = (
                 f"{'Some ' if more_than_one else 'A'} vendor{'s' if more_than_one else ''} "
                 f"proposed {'their ' if more_than_one else 'a'} rate{'s' if more_than_one else ''} already"
@@ -396,6 +401,11 @@ class BusinessAsyncOperations:
         # about expiry if the initiating vendor does not accept their proposal within
         # within the expiry time earlier set when proposing.
         skip_trxn_record = is_v2v or trxn_type != "LOCAL"
+        if not (custom_msg_type and custom_body):
+            custom_msg_type = custom_title = "nearcash.txn.approved"
+            custom_body = (
+                f"{trxn.business.name if trxn.business else 'A Vendor has'} accepted your cash request of {trxn.currency}{trxn.amount}"
+            )
         NotificationUtil.send_socket_notification(
                 txn=trxn, for_vendor_notif=False,
                 custom_msg_type=custom_msg_type,
@@ -469,14 +479,15 @@ class BusinessAsyncOperations:
             custom_msg_body=(
                 "Another vendor who is less than {}{} away from you needs an amount of {}\n"
                 "Would you be able to fulfil it?"
-            )
+            ),
+            is_v2v=True
         )
         # notifies the requesting vendor later if no other vendor takes action about the trxn in next 30 seconds
         BusinessAsyncOperations.check_vendor_transaction_responsiveness.apply_async(
             eta=(
                 trxn.last_updated + timezone.timedelta(seconds=30)
             ),
-            kwargs={"trxn_id": trxn_id, "custom_message_type": "No Available Vendors"}
+            kwargs={"trxn_id": trxn_id, "custom_message_type": "nearcash.txn.vendor.nil"}
         )
         return
 
@@ -487,7 +498,8 @@ class BusinessAsyncOperations:
         latitude: float, longitude: float,
         exclude_business_id: Optional[str] = None,
         custom_msg_type: str = "Transaction Opportunity!",
-        custom_msg_body: Optional[str] = None
+        custom_msg_body: Optional[str] = None,
+        is_v2v: bool = False
     ) -> bool:
         from utils.core_utils.business_utils import BusinessUtil
         from apps.auths.models import User
@@ -501,6 +513,9 @@ class BusinessAsyncOperations:
             available_liquidity__gte=trxn.amount
         ))
         trxn_info = BusinessAsyncOperations.get_txn_info_for_async_ops(trxn, skip_error=True)
+
+        if is_v2v:
+            trxn_info.update(is_v2v=True)
 
         if "vendor_name" in trxn_info and "vendor_phone_number" in trxn_info:
             del trxn_info["vendor_name"]
@@ -534,7 +549,8 @@ class BusinessAsyncOperations:
                 )
 
                 cls._publish_trxn_opportunity_to_vendors(
-                    owner, trxn_opportunity_msg
+                    owner, trxn_opportunity_msg,
+                    trxn=trxn
                 )
             return True
         return False
@@ -584,18 +600,29 @@ class BusinessAsyncOperations:
     @classmethod
     def _publish_trxn_opportunity_to_vendors(
         cls, owner: User,
-        trxn_opportunity_msg: dict
+        trxn_opportunity_msg: dict,
+        trxn: Transaction
     ) -> bool:
-        channel_layer = get_channel_layer()
+        from apps.notification.models import FirebaseDevice
+
         logger.debug(f"Publishing transaction opportunity to vendors for owner: {owner.id}\n message: {trxn_opportunity_msg}")
-        async_to_sync(
-            channel_layer.group_send
-        )(
-            owner.user_queue,
-            {
-                "type": "send.notification",
-                "message": trxn_opportunity_msg
-            }
+        notification_data = {
+            "title": "New Transaction Opportunity!",
+            "body": "A Transaction Opportunity is waiting for you."
+        }
+
+        user_fids = FirebaseDevice.fetch_user_fids(owner)
+
+        NotificationUtil.publish_transaction_event(
+            trxn=trxn,
+            event_name="nearcash.txn.op",
+            event_body=trxn_opportunity_msg.get("txn_info", {}),
+            user_queue=owner.user_queue if owner.user_queue else ""
+        )
+        NotificationUtil.send_push_notification(
+            trxn, notification_data=notification_data,
+            notification_title=notification_data["title"],
+            user_fids=user_fids, is_notification=True
         )
         return True
 
@@ -640,22 +667,27 @@ class BusinessAsyncOperations:
 
             trxn_type: str = trxn.txn_type
             vendor_user = trxn.vendor
-            channel_layer = get_channel_layer()
+            client_user = trxn.client
             user_queue = vendor_user.user_queue
             trxn_info = BusinessAsyncOperations.get_txn_info_for_async_ops(
                 trxn, for_vendor=False, skip_error=True
             )
-            message_type = "Proposed Amount Accepted!"
+            message_type = "nearcash.txn.vendor.amount.proposed.accepted"
             if trxn_type.lower() != "local":
-                message_type = message_type.replace("Amount", "Rate")
-            acceptance_message = {
-                "type": "send.notification",
-                "message": {
-                    "message_type": message_type,
-                    "txn_info": trxn_info
-                }
-            }
+                message_type = message_type.replace("amount", "rate")
             # TODO: record notification msg as a background task
-            async_to_sync(channel_layer.group_send)(
-                user_queue, acceptance_message
+            NotificationUtil.publish_transaction_event(
+                trxn, event_name=message_type,
+                event_body=trxn_info, for_vendor=True,
+                user_queue=user_queue
+            )
+            # TODO: publish push notification to vendor here also.
+            user_fids = FirebaseDevice.fetch_user_fids(vendor_user)
+            notification_body = {
+                "title": "Proposed Rate Accepted",
+                "body": f"{client_user.full_name} accepted your proposed rate!"
+            }
+            NotificationUtil.send_push_notification(
+                trxn, notification_body, "Proposed Rate Accepted",
+                True, user_fids
             )

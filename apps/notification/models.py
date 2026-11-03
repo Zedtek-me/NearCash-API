@@ -1,11 +1,15 @@
 from django.db import models
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.fields import GenericForeignKey
-from .constants import READ, UNREAD
+from .constants import (
+    READ, UNREAD, OUTGOING_EVENT_ENUMS,
+    OUTGOING_EVENT_STATUSES
+)
 
 
 from interfaces.models.base import BaseModel
 
+from apps.auths.models import User
 
 
 class Notification(BaseModel):
@@ -53,3 +57,59 @@ class FirebaseDevice(BaseModel):
         verbose_name = "firebase_device"
         verbose_name_plural = "firebase_devices"
         ordering = [ "-last_updated" ]
+
+
+    @classmethod
+    def fetch_user_fids(
+        cls, user: User,
+        platform: str | None = None
+    ) -> list:
+        """
+        returns the registered fids belonging to the
+        given user
+        """
+        if not platform:
+            return list(cls.objects.filter(user=user).values_list("installation_id", flat=True))
+        return list(
+            cls.objects.filter(user=user, platform=platform).values_list(
+                "installation_id", flat=True
+            )
+        )
+
+
+class OutGoingEvent(BaseModel):
+    """records and tracks outgoing events from nearcash"""
+    event_name = models.CharField(
+        max_length=255, null=True, blank=True,
+        choices=OUTGOING_EVENT_ENUMS
+    )
+    trxn = models.ForeignKey(
+        to="wallet.Transaction", null=True,
+        on_delete=models.SET_NULL,
+        help_text="Transaction that triggers the event"
+    )
+    client = models.ForeignKey(
+        to="auths.User", on_delete=models.SET_NULL, null=True
+    )
+    business =  models.ForeignKey(
+        to="core.Business", on_delete=models.SET_NULL, null=True
+    )
+    status = models.CharField(
+        max_length=255, choices=OUTGOING_EVENT_STATUSES,
+        default="pending_ack"
+    )
+    event_data = models.JSONField(
+        null=True, default=dict
+    )
+
+    class Meta(BaseModel.Meta):
+        db_table = "outgoing_events"
+        verbose_name = "outgoing event"
+        verbose_name_plural = "outgoing events"
+        ordering = ["-last_updated", "-date_created"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["trxn", "event_name"],
+                name="unique_trxn_event"
+            )
+        ]

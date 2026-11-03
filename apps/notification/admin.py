@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Notification, FirebaseDevice
+from .models import Notification, FirebaseDevice, OutGoingEvent
 
 
 
@@ -41,4 +41,23 @@ class FirebaseDeviceAdmin(admin.ModelAdmin):
         "user__last_name__icontains",
         "user__email__icontains",
         "user__id"
+    ]
+
+
+@admin.register(OutGoingEvent)
+class OutGoingEventAdmin(admin.ModelAdmin):
+    list_display = [
+        "id", "trxn__id", "event_name", "client",
+        "business","date_created", "last_updated"
+    ]
+    search_fields = [
+        "id", "event_name",
+        "client__email__iexact", "business__name__icontains",
+        "client__first_name__icontains"
+    ]
+    list_filter = [
+        "date_created", "last_updated"
+    ]
+    fields = [
+        "event_name", "event_data", "meta",
     ]
