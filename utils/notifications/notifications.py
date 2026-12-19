@@ -413,7 +413,7 @@ class NotificationUtil:
         if not for_local_trxn:
             # get all fx vendors
             BusinessUtil.get_businesses(
-                user=None, {"business_type": "FX"}, user_agnostic=True
+                user=None, data={"business_type": "FX"}, user_agnostic=True
             )
         return vendor_fids
 

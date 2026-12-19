@@ -259,7 +259,7 @@ class BusinessUtil:
 
     @classmethod
     def get_businesses(
-        cls, user: Type["User"], data: dict, search: Q = Q(),
+        cls, user: Type["User"] | None, data: dict, search: Q = Q(),
         user_agnostic: bool = False
     ) -> QuerySet:
         """returns all the businesses for a user"""
