@@ -12,7 +12,7 @@ class FirebaseService:
     def __init__(self):
         self.cred = credentials.Certificate(
             f"{settings.BASE_DIR}"
-            "/nearcash-push-firebase-adminsdk-fbsvc-a8dd50a1bf.json"
+            f"/{settings.FIREBASE_CREDENTIAL_FILE}"
         )
         try:
             self.app = firebase_admin.get_app()
@@ -43,7 +43,18 @@ class FirebaseService:
                 message_data,
             )
             fcm_message = messaging.MulticastMessage(
-                fids=recipient_fids, notification=message_data
+                fids=recipient_fids,
+                notification=message_data,
+                android=messaging.AndroidConfig(
+                    notification=messaging.AndroidNotification(
+                        default_sound=True
+                    )
+                ),
+                apns=messaging.APNSConfig(
+                    payload=messaging.APNSPayload(
+                        aps=messaging.Aps(sound="default")
+                    )
+                ),
             )
         else:
             fcm_message = messaging.MulticastMessage(

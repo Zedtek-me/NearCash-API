@@ -666,6 +666,7 @@ class BusinessAsyncOperations:
                 return
 
             trxn_type: str = trxn.txn_type
+            is_fx = trxn_type.lower() != "local"
             vendor_user = trxn.vendor
             client_user = trxn.client
             user_queue = vendor_user.user_queue
@@ -681,13 +682,15 @@ class BusinessAsyncOperations:
                 event_body=trxn_info, for_vendor=True,
                 user_queue=user_queue
             )
-            # TODO: publish push notification to vendor here also.
             user_fids = FirebaseDevice.fetch_user_fids(vendor_user)
+            notification_title = "Proposed Amount Accepted"
+            if is_fx:
+                notification_title = notification_title.replace("Amount", "Rate")
             notification_body = {
-                "title": "Proposed Rate Accepted",
-                "body": f"{client_user.full_name} accepted your proposed rate!"
+                "title": notification_title,
+                "body": f"{client_user.full_name} accepted your proposed {'rate' if is_fx else 'amount'}!"
             }
             NotificationUtil.send_push_notification(
-                trxn, notification_body, "Proposed Rate Accepted",
+                trxn, notification_body, notification_title,
                 True, user_fids
             )

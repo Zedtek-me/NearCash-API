@@ -62,17 +62,25 @@ class FirebaseDevice(BaseModel):
     @classmethod
     def fetch_user_fids(
         cls, user: User,
-        platform: str | None = None
+        platform: str | None = None,
+        exclude_ids: list[str | int] | None = list(),
+        id_count: int = 500
     ) -> list:
         """
         returns the registered fids belonging to the
         given user
         """
-        if not platform:
-            return list(cls.objects.filter(user=user).values_list("installation_id", flat=True))
-        return list(
-            cls.objects.filter(user=user, platform=platform).values_list(
-                "installation_id", flat=True
+        user_fids = cls.objects.filter(user=user).exclude(
+            installation_id__in=exclude_ids
+        )
+        if platform:
+            user_fids = user_fids.filter(platform__iexact=platform)
+        user_fids = user_fids[:id_count]
+        return (
+            list(
+                user_fids.values_list(
+                    "installation_id", flat=True
+                )
             )
         )
 

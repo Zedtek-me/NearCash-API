@@ -260,3 +260,6 @@ DECIMAL_PLACES = config("DECIMAL_PLACES", cast=int, default=3)
 DEFAULT_SMS_PLATFORM_NAME = config("DEFAULT_SMS_PLATFORM_NAME", cast=str, default="termii")
 TERMII_BASE_URL = config("TERMII_BASE_URL", cast=str, default="")
 TERMII_API_KEY = config("TERMII_API_KEY", cast=str, default="")
+FIREBASE_CREDENTIAL_FILE = config(
+    "FIREBASE_CREDENTIAL_FILE", cast=str, default=""
+)
