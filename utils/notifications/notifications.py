@@ -460,7 +460,7 @@ class NotificationUtil:
 
 
         client: User = trxn.client
-        client_db_loc = BusinessUtil.fetch_existing_user_location(client, location_type="Clietnt")
+        client_db_loc = BusinessUtil.fetch_existing_user_location(client, location_type="Client")
         client_current_coordinates = (
             trxn.meta.get("client_current_coordinates") or
             (client_db_loc and {

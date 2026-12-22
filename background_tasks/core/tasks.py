@@ -504,14 +504,24 @@ class BusinessAsyncOperations:
         from utils.core_utils.business_utils import BusinessUtil
         from apps.auths.models import User
 
-        nearby_vendors = list(BusinessUtil.get_nearby_businesses(
+        nearby_businesses = BusinessUtil.get_nearby_businesses(
             user,
             current_lat=latitude,
             current_long=longitude,
             vendor_type=trxn.txn_type or "local"
-        ).exclude(id=exclude_business_id).filter(
-            available_liquidity__gte=trxn.amount
-        ))
+        ).exclude(id=exclude_business_id)
+        if (trxn.txn_type or "").upper() == "FX":
+            nearby_vendors = list(
+                BusinessUtil.get_vendors_specifically_for_given_fx_currency(
+                    nearby_businesses, trxn
+                ).distinct()
+            )
+        else:
+            nearby_vendors = list(
+                nearby_businesses.filter(
+                    available_liquidity__gte=trxn.amount
+                )
+            )
         trxn_info = BusinessAsyncOperations.get_txn_info_for_async_ops(trxn, skip_error=True)
 
         if is_v2v:

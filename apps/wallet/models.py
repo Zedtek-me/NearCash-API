@@ -186,6 +186,7 @@ class SupportedCurrency(BaseModel):
         return f"{self.business} - {self.currency_code}"
 
     class Meta(BaseModel.Meta):
+        ordering = ["-last_updated"]
         db_table = "supported_currency"
         verbose_name = "supported currency"
         verbose_name_plural = "supported currencies"

@@ -34,12 +34,19 @@ class PointFieldType(graphene.types.Scalar):
             return Point(value["longitude"], value["latitude"])
         return None
 
+def _supported_currency_type():
+    # wallet.types imports shared declarations from this module, so defer the
+    # reverse import until Graphene resolves the field type.
+    from apps.wallet.schema.types.wallet import SupportedCurrencyType
+    return SupportedCurrencyType
+
 
 class BusinessType(DjangoObjectType):
     location = PointFieldType()
     distance = graphene.Float()
     nearest = graphene.Boolean()
     business_policy_for_current_user = graphene.Field(lambda: BusinessTransactionPolicyType)
+    supported_currencies = graphene.List(lambda: _supported_currency_type())
 
     class Meta:
         model = Business
@@ -58,6 +65,10 @@ class BusinessType(DjangoObjectType):
         if hasattr(self, "nearest") and self.nearest is True:
             return self.nearest
         return False
+
+    def resolve_supported_currencies(self, info):
+        return self.supported_currencies.all()\
+            .order_by("-last_updated")
 
     def resolve_business_policy_for_current_user(self, info):
         from utils.core_utils.business_utils import BusinessUtil

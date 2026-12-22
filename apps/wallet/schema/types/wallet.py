@@ -2,7 +2,7 @@ import graphene
 from graphene_django import DjangoObjectType
 
 from apps.wallet.models import (
-    Wallet, FinancialAsset, Transaction
+    Wallet, FinancialAsset, Transaction, SupportedCurrency
 )
 from apps.wallet.constants import (
     IN_PROGRESS, INITIATED, DECLINED, CANCELLED,
@@ -18,6 +18,11 @@ from utils.helpers.types import PaginationType
 class FinancialAssetType(DjangoObjectType):
     class Meta:
         model = FinancialAsset
+        fields = "__all__"
+
+class SupportedCurrencyType(DjangoObjectType):
+    class Meta:
+        model = SupportedCurrency
         fields = "__all__"
 
 class WalletType(DjangoObjectType):
